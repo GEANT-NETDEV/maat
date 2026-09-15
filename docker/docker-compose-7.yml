@@ -53,7 +53,6 @@ services:
 
   mongodb-maat:
     image: mongo:8.2.3
-    #image: mongo:7.0.4
     hostname: $MONGODB_HOST
     ports:
       - "27017:27017"
@@ -156,16 +155,25 @@ services:
     hostname: $KEYCLOAK_HOST
     ports:
       - "8090:8090"
+      # Keycloak with HTTPS example
+      #- "8443:8443"
     volumes:
       - keycloak_data:/opt/keycloak/data
+      - ./keycloak_conf/certs:/opt/keycloak/certs:ro
     expose:
       - "8090"
+      # Keycloak with HTTPS example
+      #- "8443"
     environment:
       - KEYCLOAK_ADMIN=$KEYCLOAK_USER
       - KEYCLOAK_ADMIN_PASSWORD=$KEYCLOAK_PASS
     command: start-dev --http-port 8090 --health-enabled=true --log="syslog" --log-level=info --log-syslog-endpoint=$GRAYLOG_HOST:514 --log-syslog-app-name=Keycloak --log-syslog-protocol=udp
+    # Keycloak with HTTPS example
+    #command: start --http-enabled=false --https-port 8443 --https-certificate-file=/opt/keycloak/certs/keycloak.crt --https-certificate-key-file=/opt/keycloak/certs/keycloak.key --hostname=$KEYCLOAK_PROTOCOL://$KEYCLOAK_HOST:$KEYCLOAK_PORT --health-enabled=true --log="console,syslog" --log-level=info --log-syslog-endpoint=$GRAYLOG_HOST:514 --log-syslog-app-name=Keycloak --log-syslog-protocol=udp
     healthcheck:
       test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000;echo -e \"GET /health/ready HTTP/1.1\r\nhost: http://localhost\r\nConnection: close\r\n\r\n\" >&3;grep \"HTTP/1.1 200 OK\" <&3"]
+      # Keycloak with HTTPS example
+      #test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8443"]
       interval: 30s
       timeout: 10s
       retries: 10
@@ -175,6 +183,7 @@ services:
     image: quay.io/keycloak/keycloak:25.0.4
     volumes:
       - ./keycloak_conf/keycloak-setup.sh:/opt/keycloak/scripts/keycloak-setup.sh
+      - ./keycloak_conf/certs:/opt/keycloak/certs:ro
     environment:
       - KEYCLOAK_PROTOCOL=$KEYCLOAK_PROTOCOL
       - KEYCLOAK_HOST=$KEYCLOAK_HOST
@@ -219,7 +228,10 @@ services:
       - "/var/log/nginx:uid=999,gid=998"
 
   mcp-server:
-    image: artifactory.software.geant.org/spa-docker/maat-mcp-server:1.0.2
+    image: artifactory.software.geant.org/spa-docker/maat-mcp-server:1.0.5
+    #build:
+    #  context: C:/Praca/Projekt_Geant/MaatAI/Projekty/mcp_server_for_maat
+    #  dockerfile: docker/Dockerfile
     ports:
       - "8002:8002"
     environment:
@@ -245,6 +257,30 @@ services:
       timeout: 10s
       retries: 5
     restart: on-failure
+
+  mcp-server-for-eventlistener:
+    image: artifactory.software.geant.org/spa-docker/eventlistener-mcp-server:1.0.0
+    container_name: mcp-server-for-eventlistener
+    ports:
+      - "8003:8003"
+    environment:
+      - EVENTLISTENER_BASE_URL=${EVENT_LISTENER_PROTOCOL}://${EVENT_LISTENER_HOST}:${EVENT_LISTENER_PORT}
+      - EVENTLISTENER_EVENTS_ENDPOINT=/events
+      - EVENTLISTENER_TIMEOUT=60
+      - EVENTLISTENER_TLS_VERIFY=false
+      - EVENTLISTENER_MCP_HOST=0.0.0.0
+      - EVENTLISTENER_MCP_PORT=8003
+      - EVENTLISTENER_LOG_LEVEL=${LOG_LEVEL:-INFO}
+    depends_on:
+      eventListener:
+        condition: service_started
+    healthcheck:
+      test: [ "CMD-SHELL", "python -c \"import socket; s=socket.create_connection(('localhost',8003),2); s.close()\"" ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: on-failure
+
 
   # MongoDB for HuggingFace Chat UI (requires replica set)
   mongodb-chatui:
@@ -283,6 +319,7 @@ services:
       #- OPENID_CONFIG={"CLIENT_ID":"maat-chatui","CLIENT_SECRET":"<secret>","PROVIDER_URL":"http://host.docker.internal:8090/realms/MaatRealm","SCOPES":"openid profile email","ID_TOKEN_SIGNED_RESPONSE_ALG":"RS256"}
       #- ADMIN_CLI_LOGIN=false
       #- AUTOMATIC_LOGIN=true
+      #- MAAT_MODEL_CONTEXT_WINDOWS={"gpt-oss_120b":131072,"bielik_11b":32768}
     depends_on:
       mongodb-chatui:
         condition: service_healthy
