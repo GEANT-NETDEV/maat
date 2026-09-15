@@ -1,5 +1,6 @@
 #!/bin/bash
-/opt/keycloak/bin/kcadm.sh config credentials --server http://keycloak-dev:8090 --realm master --user $KEYCLOAK_USER --password $KEYCLOAK_PASS
+/opt/keycloak/bin/kcadm.sh config truststore --trustpass changeit /opt/keycloak/certs/truststore.jks
+/opt/keycloak/bin/kcadm.sh config credentials --server $KEYCLOAK_PROTOCOL://keycloak-dev:$KEYCLOAK_PORT --realm master --user $KEYCLOAK_USER --password $KEYCLOAK_PASS
 /opt/keycloak/bin/kcadm.sh create realms -s realm=$KEYCLOAK_REALM -s enabled=true
 /opt/keycloak/bin/kcadm.sh create users -r $KEYCLOAK_REALM -s username=$KEYCLOAK_USER -s enabled=true -s email=account@mail.com -s firstName=firstName -s lastName=lastName -s emailVerified=true
 /opt/keycloak/bin/kcadm.sh set-password -r $KEYCLOAK_REALM --username $KEYCLOAK_USER --new-password $KEYCLOAK_PASS
