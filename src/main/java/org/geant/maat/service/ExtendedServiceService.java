@@ -58,6 +58,8 @@ public class ExtendedServiceService implements ServiceService {
     final String backward_regexB = "^ref:";
     final String backward_prefixA = "bref:";
     final String backward_prefixB = "ref:";
+    final String setName = "set-name";
+    final String setNameMove = "set-name-move";
 
     ExtendedServiceService(
             ServiceRepository serviceRepository,
@@ -102,6 +104,10 @@ public class ExtendedServiceService implements ServiceService {
             ExtendedServiceLogger.info("Could not create service, because: " + relationshipsStructure.getLeft().message());
             return Either.left(relationshipsStructure.getLeft());
         }
+
+        // must run before "set-name"/"set-name-move" is replaced with the real name below
+        Map<String, JsonNode> serviceCharacteristics = moveRelationshipCharacteristics(json, "serviceRelationship", "service");
+        Map<String, JsonNode> resourceCharacteristics = moveRelationshipCharacteristics(json, "resourceRelationship", "resource");
 
         String pomServiceCategory = "defaultCategory";
         boolean isServiceCategory = json.has("category");
@@ -190,7 +196,7 @@ public class ExtendedServiceService implements ServiceService {
             ((ObjectNode) js).put("relationshipType", "bref:" + category);
             if(js.get("service").has("name")){
                 String name_pom=js.get("service").get("name").asText();
-                if(name_pom.equals("set-name")){
+                if(isSetName(name_pom)){
                     ((ObjectNode) js.get("service")).put("name", name);
                     String hrefPom=js.get("service").get("href").asText();
                     mapServicesExistsSetName.put(hrefPom, mapServicesExistsName.get(hrefPom));
@@ -214,7 +220,7 @@ public class ExtendedServiceService implements ServiceService {
             ((ObjectNode) js).put("relationshipType", "bref:" + category);
             if(js.get("resource").has("name")){
                 String name_pom=js.get("resource").get("name").asText();
-                if(name_pom.equals("set-name")){
+                if(isSetName(name_pom)){
                     ((ObjectNode) js.get("resource")).put("name", name);
                     String hrefPom=js.get("resource").get("href").asText();
                     mapResourcesExistsSetName.put(hrefPom, mapResourcesExistsName.get(hrefPom));
@@ -242,14 +248,14 @@ public class ExtendedServiceService implements ServiceService {
             service.peek(r -> notifications.registerNewEvent(new EventDto(EventType.ServiceCreateEvent, r.toJson())));
 
         service.peek(r -> ExtendedServiceLogger.infoJson("Service created: ", r.toJson()))
-                .peek(r -> updateAfterCreate(mapServicesExists, serviceCategory, r, mapServicesExistsSetName.keySet(), "service", registerNewEventFlag))
-                .peek(r -> updateAfterCreate(mapResourcesExists, serviceCategory, r, mapResourcesExistsSetName.keySet(), "resource", registerNewEventFlag))
+                .peek(r -> updateAfterCreate(mapServicesExists, serviceCategory, r, mapServicesExistsSetName.keySet(), "service", serviceCharacteristics, registerNewEventFlag))
+                .peek(r -> updateAfterCreate(mapResourcesExists, serviceCategory, r, mapResourcesExistsSetName.keySet(), "resource", resourceCharacteristics, registerNewEventFlag))
                 .peekLeft(error -> ExtendedServiceLogger.info("Could not create service, because: " + error.message()));
 
         return service.map(Service::toJson);
     }
 
-    public void updateAfterCreate(Map<String, String> map, String serviceCategory, Service newService, Set<String> set, String resourceOrService, Boolean registerNewEventFlag) {
+    public void updateAfterCreate(Map<String, String> map, String serviceCategory, Service newService, Set<String> set, String resourceOrService, Map<String, JsonNode> characteristics, Boolean registerNewEventFlag) {
         String finalServiceCategory = "bref:" + serviceCategory;
         Map<String, String> mapWithSetName=new HashMap<>();
         Map<String, String> mapNoSetName=new HashMap<>();
@@ -261,13 +267,66 @@ public class ExtendedServiceService implements ServiceService {
                 mapNoSetName.put(s, newService.getName());
             }
         }
-        if(resourceOrService.equals("service")) mapNoSetName.forEach((key, val) -> addRelationsToService(key, finalServiceCategory, newService.getHref(), registerNewEventFlag));
-        else if(resourceOrService.equals("resource")) mapNoSetName.forEach((key, val) -> addRelationsToResource(key, finalServiceCategory, newService.getHref()));
+        if(resourceOrService.equals("service")) mapNoSetName.forEach((key, val) -> addRelationsToService(key, finalServiceCategory, newService.getHref(), characteristics.get(key), registerNewEventFlag));
+        else if(resourceOrService.equals("resource")) mapNoSetName.forEach((key, val) -> addRelationsToResource(key, finalServiceCategory, newService.getHref(), characteristics.get(key)));
         for(String key : mapWithSetName.keySet()){
             Map<String, String> mapPom = new HashMap<>();
             mapPom.put(key, mapWithSetName.get(key));
-            if(resourceOrService.equals("service"))addRelationsToService(key, finalServiceCategory, newService.getHref(), mapPom, registerNewEventFlag);
-            else if(resourceOrService.equals("resource"))addRelationsToResource(key, finalServiceCategory, newService.getHref(), mapPom);
+            if(resourceOrService.equals("service"))addRelationsToService(key, finalServiceCategory, newService.getHref(), mapPom, characteristics.get(key), registerNewEventFlag);
+            else if(resourceOrService.equals("resource"))addRelationsToResource(key, finalServiceCategory, newService.getHref(), mapPom, characteristics.get(key));
+        }
+    }
+
+    private boolean isSetName(String name) {
+        return name.equals(setName) || name.equals(setNameMove);
+    }
+
+    // removes the characteristic from relationships marked with name "set-name-move" and returns
+    // href of the related entity -> that characteristic, so it can be moved to the backward relationship
+    // (serviceRelationship -> serviceRelationshipCharacteristic, resourceRelationship -> resourceRelationshipCharacteristic)
+    private Map<String, JsonNode> moveRelationshipCharacteristics(JsonNode json, String relationshipsName, String targetName) {
+        Map<String, JsonNode> map = new HashMap<>();
+        String otherName = relationshipsName.equals("serviceRelationship") ? "resourceRelationship" : "serviceRelationship";
+        for (JsonNode j : json.path(relationshipsName)) {
+            JsonNode target = j.get(targetName);
+            if (!setNameMove.equals(target.path("name").asText())) continue;
+            String href = target.get("href").textValue();
+            for (String characteristicName : List.of(relationshipsName + "Characteristic", otherName + "Characteristic")) {
+                JsonNode characteristic = ((ObjectNode) j).remove(characteristicName);
+                if (characteristic != null && !characteristic.isNull() && !map.containsKey(href)) {
+                    map.put(href, characteristic);
+                }
+            }
+        }
+        return map;
+    }
+
+    // "set-name-move" in a relationship that already exists in the base service: the characteristic is not moved
+    // (it is changed in the parent), only the name stored in the base relationship is kept
+    private void keepNamesOfExistingRelationships(JsonNode baseJson, JsonNode updateJson, String relationshipsName, String targetName) {
+        Map<String, JsonNode> baseTargets = new HashMap<>();
+        for (JsonNode j : baseJson.path(relationshipsName)) {
+            baseTargets.put(j.get(targetName).get("href").textValue(), j.get(targetName));
+        }
+        for (JsonNode j : updateJson.path(relationshipsName)) {
+            ObjectNode target = (ObjectNode) j.get(targetName);
+            JsonNode baseTarget = baseTargets.get(target.get("href").textValue());
+            if (baseTarget == null || !setNameMove.equals(target.path("name").asText())) continue;
+            if (baseTarget.has("name")) target.put("name", baseTarget.get("name").asText());
+            else target.remove("name");
+        }
+    }
+
+    // copies the characteristic to the backward relationship (the one pointing at baseHref) in the related entity;
+    // the backward relationship is always a serviceRelationship, so it gets serviceRelationshipCharacteristic
+    private void setRelationshipCharacteristic(JsonNode entity, String baseHref, JsonNode characteristic) {
+        if (characteristic == null) return;
+        JsonNode serviceRelationship = entity.get("serviceRelationship");
+        if (serviceRelationship == null) return;
+        for (JsonNode j : serviceRelationship) {
+            if (j.get("service").get("href").textValue().equals(baseHref)) {
+                ((ObjectNode) j).set("serviceRelationshipCharacteristic", characteristic.deepCopy());
+            }
         }
     }
 
@@ -703,7 +762,7 @@ public class ExtendedServiceService implements ServiceService {
             for (JsonNode j:serviceRelationship) {
                 String href=j.get("service").get("href").textValue();
                 if(j.get("service").has("name")){
-                    if(j.get("service").get("name").asText().equals("set-name")){
+                    if(isSetName(j.get("service").get("name").asText())){
                         map.put(href, baseName);
                     }
                 }
@@ -719,7 +778,7 @@ public class ExtendedServiceService implements ServiceService {
             for (JsonNode j:resourceRelationship) {
                 String href=j.get("resource").get("href").textValue();
                 if(j.get("resource").has("name")){
-                    if(j.get("resource").get("name").asText().equals("set-name")){
+                    if(isSetName(j.get("resource").get("name").asText())){
                         map.put(href, baseName);
                     }
                 }
@@ -784,6 +843,11 @@ public class ExtendedServiceService implements ServiceService {
         if (multiRelations.isLeft()) {
             return Either.left(multiRelations.getLeft());
         }
+        var relationshipTypes = checkRelationshipTypesNotChanged(baseService, updateService, "serviceRelationship", "service");
+        if (relationshipTypes.isRight()) relationshipTypes = checkRelationshipTypesNotChanged(baseService, updateService, "resourceRelationship", "resource");
+        if (relationshipTypes.isLeft()) {
+            return Either.left(relationshipTypes.getLeft());
+        }
         Map<String, ArrayList<String>>mapBaseService=getServicesWithRelations(baseService);
         Map<String, ArrayList<String>>mapUpdateService=getServicesWithRelations(updateService);
         Map<String, ArrayList<String>>mapResourceBaseService=getResourcesWithRelations(baseService);
@@ -815,6 +879,11 @@ public class ExtendedServiceService implements ServiceService {
 
         Map<String, String> mapResourceRelationsHrefWithSetName=getMapOfSetNameResources(updateService, service.getName());
         Map<String, String> relationResourceNames=new HashMap<>();
+
+        Map<String, JsonNode> serviceCharacteristics=moveRelationshipCharacteristics(updateService, "serviceRelationship", "service");
+        Map<String, JsonNode> resourceCharacteristics=moveRelationshipCharacteristics(updateService, "resourceRelationship", "resource");
+        keepNamesOfExistingRelationships(baseService, updateService, "serviceRelationship", "service");
+        keepNamesOfExistingRelationships(baseService, updateService, "resourceRelationship", "resource");
         for( String add : differentKeysToAdd ){
             String relation=mapUpdateService.get(add).get(0);
             Service ifServiceExists=checkServiceExisting(add).getOrNull();
@@ -880,10 +949,10 @@ public class ExtendedServiceService implements ServiceService {
         if (registerNewEventFlag) result.peek(json -> notifications.registerNewEvent(new EventDto(EventType.ServiceAttributeValueChangeEvent, json)));
 
         for( String add : differentKeysToAdd ){
-            addRelationsToService(add, relationNames.get(add), href, mapRelationsHrefWithSetName, registerNewEventFlag);
+            addRelationsToService(add, relationNames.get(add), href, mapRelationsHrefWithSetName, serviceCharacteristics.get(add), registerNewEventFlag);
         }
         for( String add : differentKeysResourceToAdd ){
-            addRelationsToResource(add, relationResourceNames.get(add), href, mapResourceRelationsHrefWithSetName);
+            addRelationsToResource(add, relationResourceNames.get(add), href, mapResourceRelationsHrefWithSetName, resourceCharacteristics.get(add));
         }
         for( String del : differentKeysToDelete ){
             deleteRelationsFromService(del, href, registerNewEventFlag);
@@ -941,6 +1010,25 @@ public class ExtendedServiceService implements ServiceService {
         return Either.right(true);
     }
 
+    // relationshipType of an existing relationship cannot be changed, because the change would not reach the other side
+    private Either<DomainError, Boolean> checkRelationshipTypesNotChanged(JsonNode baseJson, JsonNode updateJson, String relationshipsName, String targetName) {
+        Map<String, String> baseTypes = new HashMap<>();
+        for (JsonNode j : baseJson.path(relationshipsName)) {
+            baseTypes.put(j.get(targetName).get("href").textValue(), j.get("relationshipType").textValue());
+        }
+        for (JsonNode j : updateJson.path(relationshipsName)) {
+            String href = j.get(targetName).get("href").textValue();
+            String baseType = baseTypes.get(href);
+            String newType = j.get("relationshipType").textValue();
+            if (baseType != null && !baseType.equals(newType)) {
+                return Either.left(new DomainError(String.format(
+                        "Cannot change relationshipType of existing relationship to %s: %s -> %s", href, baseType, newType),
+                        Error.RELATIONSHIP_ERROR));
+            }
+        }
+        return Either.right(true);
+    }
+
     private Either<DomainError, Boolean> checkMultiRelationsAndnoBrefRef(JsonNode serviceJson) {
         JsonNode serviceRelationship=serviceJson.get("serviceRelationship");
         Map<String, ArrayList<String>> map = new HashMap<String, ArrayList<String>>();
@@ -964,7 +1052,7 @@ public class ExtendedServiceService implements ServiceService {
         return Either.right(true);
     }
 
-    private void addRelationsToService(String serviceHref, String relationName, String baseHref, Boolean registerNewEventFlag) {
+    private void addRelationsToService(String serviceHref, String relationName, String baseHref, JsonNode characteristic, Boolean registerNewEventFlag) {
         Service ifServiceExists = checkServiceExisting(serviceHref).getOrNull();
         if (ifServiceExists == null) {
             return;
@@ -990,12 +1078,13 @@ public class ExtendedServiceService implements ServiceService {
             if (!exist) {
                 ((ArrayNode) service.withArray("serviceRelationship")).add(createRelationshipTypeJson(changePrefix(relationName), baseHref));
             }
+            setRelationshipCharacteristic(service, baseHref, characteristic);
             var update=updater.update(ifServiceExists.getId(), deletePropertiesForbiddenToUpdate(service));
             if (registerNewEventFlag) update.peek(json -> notifications.registerNewEvent(new EventDto(EventType.ServiceAttributeValueChangeEvent, json)));
         }
     }
 
-    private void addRelationsToService(String serviceHref, String relationName, String baseHref, Map<String, String> mapRelationsHrefWithSetName, Boolean registerNewEventFlag) {
+    private void addRelationsToService(String serviceHref, String relationName, String baseHref, Map<String, String> mapRelationsHrefWithSetName, JsonNode characteristic, Boolean registerNewEventFlag) {
         Service ifServiceExists = checkServiceExisting(serviceHref).getOrNull();
 
         if (ifServiceExists == null) {
@@ -1025,12 +1114,13 @@ public class ExtendedServiceService implements ServiceService {
                 }
                 else ((ArrayNode) service.withArray("serviceRelationship")).add(createRelationshipTypeJson(changePrefix(relationName), baseHref));
             }
+            setRelationshipCharacteristic(service, baseHref, characteristic);
             var update = updater.update(ifServiceExists.getId(), deletePropertiesForbiddenToUpdate(service));
             if (registerNewEventFlag) update.peek(json -> notifications.registerNewEvent(new EventDto(EventType.ServiceAttributeValueChangeEvent, json)));
         }
     }
 
-    private void addRelationsToResource(String resourceHref, String relationName, String baseHref) {
+    private void addRelationsToResource(String resourceHref, String relationName, String baseHref, JsonNode characteristic) {
         Resource ifResourceExists = checkResourceExisting(resourceHref).getOrNull();
 
         if (ifResourceExists == null) {
@@ -1060,10 +1150,11 @@ public class ExtendedServiceService implements ServiceService {
 
         }
         else ((ArrayNode) resource.withArray("serviceRelationship")).add(createRelationshipTypeJson(changePrefix(relationName), baseHref));
+        setRelationshipCharacteristic(resource, baseHref, characteristic);
         updateResource(resourceHref, deletePropertiesForbiddenToUpdate(resource));
     }
 
-    private void addRelationsToResource(String resourceHref, String relationName, String baseHref, Map<String, String> mapRelationsHrefWithSetName) {
+    private void addRelationsToResource(String resourceHref, String relationName, String baseHref, Map<String, String> mapRelationsHrefWithSetName, JsonNode characteristic) {
         Resource ifResourceExists = checkResourceExisting(resourceHref).getOrNull();
 
         if (ifResourceExists == null) {
@@ -1101,6 +1192,7 @@ public class ExtendedServiceService implements ServiceService {
             }
             else ((ArrayNode) resource.withArray("serviceRelationship")).add(createRelationshipTypeJson(changePrefix(relationName), baseHref));
         }
+        setRelationshipCharacteristic(resource, baseHref, characteristic);
         System.out.println(resource);
         updateResource(resourceHref, deletePropertiesForbiddenToUpdate(resource));
     }
