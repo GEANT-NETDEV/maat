@@ -545,6 +545,77 @@ The relationship in the newly created resource in such a case looks as follows:
     ]
 ```
 
+<br>
+The relationship characteristic can also be moved to the backward reference. This can be helpful when the characteristic describes the relationship from the side of the referenced resource/service and should be kept only there. For this purpose, the attribute name with the value "set-name-move" must be placed in the relationship. The names are then added in the same way as for "set-name", and the characteristic is removed from the newly created resource/service.
+
+- Example:
+  <br>Create (REST API POST method) a new resource with a backward reference to the service id="Service-123", with
+  the name attribute having the value "set-name-move" and with the relationship characteristic.
+
+```
+{
+    "name": "test4name",
+    "category": "testCategory",
+    "@type": "LogicalResource",
+    "@schemaLocation": "https://bitbucket.software.geant.org/projects/OSSBSS/repos/maat-schema/raw/TMF639-ResourceInventory-v4-pionier.json",
+    "serviceRelationship": [
+      {
+        "relationshipType": "bref:testServiceCategory",
+        "service": {
+          "id": "Service-123",
+          "href": "http://localhost:8080/serviceInventoryManagement/v4.0.0/service/Service-123",
+          "name":"set-name-move"
+        },
+        "serviceRelationshipCharacteristic": [
+          {
+            "name": "testCharacteristic",
+            "value": "testValue"
+          }
+        ]
+      }
+    ]
+}
+```
+
+When such a POST request is received and accepted (validation is correct) by Maat, the following backward reference to
+the newly created resource, with its name and the characteristic, is added to the service id="Service-123" .
+
+```
+"resourceRelationship": [
+            {
+                "relationshipType": "ref:testCategory",
+                "resource": {
+                    "id": "Res-new-456",
+                    "href": "http://localhost:8080/resourceInventoryManagement/v4.0.0/resource/Res-new-456",
+                    "name": "test4name"
+                },
+                "resourceRelationshipCharacteristic": [
+                    {
+                        "name": "testCharacteristic",
+                        "value": "testValue"
+                    }
+                ]
+            }
+        ]
+```
+
+The relationship in the newly created resource in such a case looks as follows (without the characteristic):
+
+```
+ "serviceRelationship": [
+        {
+            "relationshipType": "bref:testServiceCategory",
+            "service": {
+                "id": "Service-123",
+                "href": "http://localhost:8080/serviceInventoryManagement/v4.0.0/service/Service-123",
+                "name": "testServiceName"
+            }
+        }
+    ]
+```
+
+The characteristic can be sent as "resourceRelationshipCharacteristic" or "serviceRelationshipCharacteristic". In the backward reference it is saved as "resourceRelationshipCharacteristic" in resourceRelationship and as "serviceRelationshipCharacteristic" in serviceRelationship. "set-name-move" also works for a new relationship added with the PATCH method. For a relationship that already exists, the characteristic is not moved again, so to change it later the backward reference in the referenced resource/service must be updated.
+
 <br>The above functionalities cause that updating the "name" and "category" attributes is not allowed. It is also forbidden for the user to update the parmeters: “@type”, "@schemaLocation", "href", "id", "startOperatingDate", "serviceDate".
 
 <a name="postman"></a>
